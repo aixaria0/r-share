@@ -1,4 +1,9 @@
+import os
+import subprocess
+import shutil
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from harness import preflight
@@ -26,6 +31,52 @@ class BootstrapTests(unittest.TestCase):
         with patch.object(preflight.node, "http_json", return_value=self.healthy) as request:
             self.assertTrue(preflight.devnet_ready()[0])
             self.assertEqual(request.call_count, 1)
+
+    def test_ci_toolchain_isolation_for_parse_and_devnet(self):
+        script = Path(__file__).resolve().parents[1] / "tools" / "ci_install_rust.sh"
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            old_home = tmp / "old-toolchain"
+            old_home.mkdir()
+            marker = old_home / "partial"
+            marker.touch()
+            fake_bin = tmp / "bin"
+            fake_bin.mkdir()
+            for command in ("rustup", "cargo"):
+                shim = fake_bin / command
+                shim.write_text(
+                    f"#!{shutil.which('bash')}\n"
+                    "printf '%s|%s|%s|%s\\n' \"$0\" \"$RUSTUP_HOME\" "
+                    "\"$RUSTUP_TOOLCHAIN\" \"$*\" >> \"$TRACE\"\n"
+                    "if [[ $* == 'target list --installed' ]]; then "
+                    "echo wasm32-unknown-unknown; fi\n"
+                )
+                shim.chmod(0o755)
+            homes = []
+            for mode in ("parse", "devnet"):
+                envfile = tmp / f"{mode}.env"
+                trace = tmp / f"{mode}.trace"
+                env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}",
+                       "RUNNER_TEMP": str(tmp), "GITHUB_ENV": str(envfile),
+                       "TRACE": str(trace), "RUSTUP_HOME": str(old_home)}
+                result = subprocess.run(["bash", str(script), mode], env=env,
+                                        text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                exported = dict(line.split("=", 1) for line in envfile.read_text().splitlines())
+                self.assertEqual(exported["RUSTUP_TOOLCHAIN"], "1.95.0")
+                home = Path(exported["RUSTUP_HOME"])
+                self.assertTrue(home.is_dir())
+                self.assertEqual(home.parent, tmp)
+                self.assertNotEqual(home, old_home)
+                homes.append(home)
+                calls = trace.read_text()
+                self.assertIn(f"|{home}|1.95.0|toolchain install 1.95.0", calls)
+                self.assertIn("--component rustfmt --component clippy", calls)
+                self.assertIn("|fmt --version", calls)
+                self.assertIn("|clippy --version", calls)
+                self.assertEqual("--target wasm32-unknown-unknown" in calls, mode == "devnet")
+            self.assertNotEqual(*homes)
+            self.assertTrue(marker.exists())
 
     def test_funding_is_fail_closed(self):
         self.assertEqual(set(missing_receipts({})), EXPECTED)

@@ -40,6 +40,11 @@ def devnet_ready(*, require_finalized: bool = False) -> tuple[bool, str]:
             )
         except Exception as error:
             return False, f"finalized block unavailable: {error}"
+        # The pinned node returns BlockInfo (camelCase blockInfo: LightBlockInfo,
+        # deploys); the block hash is inside that envelope. Legacy clients may
+        # return a flat block. If an envelope exists, require it to be valid.
+        if isinstance(finalized, dict) and "blockInfo" in finalized:
+            finalized = finalized["blockInfo"]
         if not isinstance(finalized, dict) or not isinstance(finalized.get("blockHash"), str) or not finalized["blockHash"]:
             return False, "finalized block has no blockHash"
     return True, "ok"

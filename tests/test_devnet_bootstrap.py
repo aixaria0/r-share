@@ -27,6 +27,16 @@ class BootstrapTests(unittest.TestCase):
             self.assertTrue(preflight.devnet_ready(require_finalized=True)[0])
             self.assertTrue(request.call_args.args[1].endswith("/api/last-finalized-block"))
 
+    def test_pinned_blockinfo_envelope(self):
+        response = {"blockInfo": {"blockHash": "test"}, "deploys": []}
+        with patch.object(preflight.node, "http_json", side_effect=[self.healthy, response]):
+            self.assertTrue(preflight.devnet_ready(require_finalized=True)[0])
+
+    def test_malformed_blockinfo_refuses_even_with_flat_hash(self):
+        response = {"blockInfo": None, "blockHash": "should-not-pass"}
+        with patch.object(preflight.node, "http_json", side_effect=[self.healthy, response]):
+            self.assertFalse(preflight.devnet_ready(require_finalized=True)[0])
+
     def test_existing_health_gate(self):
         with patch.object(preflight.node, "http_json", return_value=self.healthy) as request:
             self.assertTrue(preflight.devnet_ready()[0])

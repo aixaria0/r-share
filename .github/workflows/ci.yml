@@ -19,6 +19,7 @@ jobs:
       - run: make venv
       - run: make spec-check
       - run: make audit-check
+      - run: .venv/bin/python -m unittest discover -s tests -p 'test_devnet_bootstrap.py' -v
 
   formal:
     runs-on: ubuntu-latest
@@ -138,19 +139,34 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@1.95.0
+      - name: Install pinned Rust in a fresh job-local rustup home
+        run: |
+          # Nested r-cash Cargo builds read rust-toolchain.toml. Install all
+          # required components together rather than reusing a partial hosted
+          # 1.95.0 toolchain (which can conflict at bin/cargo-clippy).
+          export RUSTUP_HOME="$(mktemp -d "$RUNNER_TEMP/rshare-rustup.XXXXXX")"
+          export RUSTUP_TOOLCHAIN=1.95.0
+          rustup toolchain install 1.95.0 --profile minimal --no-self-update --component rustfmt --component clippy --target wasm32-unknown-unknown
+          rustup run 1.95.0 rustc --version
+          cargo fmt --version
+          cargo clippy --version
+          rustup target list --installed | grep -Fx wasm32-unknown-unknown
+          printf 'RUSTUP_HOME=%s\nRUSTUP_TOOLCHAIN=%s\n' "$RUSTUP_HOME" "$RUSTUP_TOOLCHAIN" >> "$GITHUB_ENV"
       - name: r-share harness dependencies
         run: make venv
       - name: r-cash harness dependencies
         run: make -C "$RCASH_DIR" venv
       - name: Build the rholo devnet image
         run: make -C "$RCASH_DIR" image RHOLO_DIR="$RHOLO_DIR"
-      - name: Start the devnet and wait for health
+      - name: Start the devnet and wait for finalized-state readiness
         run: |
           make devnet
-          make devnet-wait
-      - name: Generate r-cash devnet keys
-        run: make rcash-keys
+          .venv/bin/python harness/preflight.py --wait 300 --require-finalized
+      - name: Generate and verify fresh r-cash devnet keys
+        run: |
+          test ! -e "$RCASH_DIR/.devnet/keys.json"
+          make rcash-keys
+          .venv/bin/python tools/check_faucet_receipts.py "$RCASH_DIR/.devnet/keys.json"
       - name: Bootstrap the r-cash rail
         run: make rcash-bootstrap
       - name: Install r-share
